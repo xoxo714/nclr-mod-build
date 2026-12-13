@@ -1,0 +1,7 @@
+name: ping-win
+on: workflow_dispatch
+jobs:
+  ping:
+    runs-on: windows-latest
+    steps:
+      - run: echo hello from windows
