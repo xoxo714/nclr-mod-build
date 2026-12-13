@@ -1,0 +1,114 @@
+workflows:
+  build-hmod:
+    name: Build tradeprobe hmod
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      vars:
+        SDK_SHA: "69ab572dbd1bf2f2924a424f791014e09d9d0b50"
+    scripts:
+      - name: Install Rust 1.99.1 (rust-src + wasm target)
+        script: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal \
+            --default-toolchain 1.99.1 \
+            --component rust-src \
+            --target wasm32-unknown-unknown
+          . "$HOME/.cargo/env"
+          rustc -vV
+
+      - name: Fetch Horizon SDK at the pinned commit
+        script: |
+          set -euo pipefail
+          mkdir -p "$HOME/horizon"
+          curl -sSL "https://gitlab.com/api/v4/projects/horizon-rust%2Fhorizon/repository/archive.tar.gz?sha=${SDK_SHA}" \
+            | tar -xz -C "$HOME/horizon" --strip-components=1
+          test -d "$HOME/horizon/crates/horizon-mod-api"
+          echo "SDK ready"
+
+      - name: Build cargo-horizon-mod
+        script: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          cd "$HOME/horizon"
+          cargo build --release -p cargo-horizon-mod
+
+      - name: Create the probe mod project
+        script: |
+          set -euo pipefail
+          MOD="$HOME/horizon/mods/tradeprobe"
+          mkdir -p "$MOD/src"
+
+          cat > "$MOD/Cargo.toml" <<'TOML'
+          [package]
+          name = "tradeprobe"
+          version = "0.1.0"
+          edition = "2024"
+          publish = false
+
+          [dependencies]
+          horizon-mod-api = { path = "../../crates/horizon-mod-api" }
+          log = "0.4"
+
+          [package.metadata.horizon]
+          sdk = "69ab572dbd1bf2f2924a424f791014e09d9d0b50"
+
+          [workspace]
+          TOML
+
+          cat > "$MOD/horizon-mod.toml" <<'TOML'
+          id = "tradeprobe"
+          name = "Trade Peek Probe"
+          version = "0.1.0"
+          description = "Phase 1 probe: proves the mod loads, initialises, logs and can show status."
+          authors = ["TradePeek Port"]
+          api = "0.2"
+          side = "both"
+          capabilities = ["registries"]
+          TOML
+
+          cat > "$MOD/src/lib.rs" <<'RUST'
+          use mod_api::{self, Hooks, PlayerLoggedInEvent, ServerHost, Text};
+
+          const PROBE: &str = "tradeprobe";
+
+          #[derive(Default)]
+          struct Mod;
+
+          #[mod_api::horizon_mod]
+          impl Hooks for Mod {
+              fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+                  log::info!("[{PROBE}] mod loaded: hook dispatch reached player_logged_in");
+
+                  if let Some(player) = host.player(event.player) {
+                      let line = format!("[Trade Peek Probe] loaded OK - Phase 1 alive for {}", event.name);
+                      if player.tell(host, Text::literal(line)).is_ok() {
+                          log::info!("[{PROBE}] status line delivered to {}", event.name);
+                      } else {
+                          log::warn!("[{PROBE}] could not message the player");
+                      }
+                  } else {
+                      log::warn!("[{PROBE}] player handle unavailable");
+                  }
+              }
+          }
+          RUST
+
+          echo "mod project created"
+
+      - name: Build the hmod
+        script: |
+          set -euo pipefail
+          . "$HOME/.cargo/env"
+          export PATH="$HOME/horizon/target/release:$PATH"
+          cd "$HOME/horizon/mods/tradeprobe"
+          cargo horizon-mod build --wasm
+          ls -l target/horizon-mod/
+          cp target/horizon-mod/tradeprobe.hmod "$CM_BUILD_DIR/tradeprobe.hmod"
+          shasum -a 256 "$CM_BUILD_DIR/tradeprobe.hmod"
+          echo "--- packed manifest ---"
+          unzip -p "$CM_BUILD_DIR/tradeprobe.hmod" horizon-mod.toml
+
+    artifacts:
+      - tradeprobe.hmod
