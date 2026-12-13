@@ -1,0 +1,7 @@
+name: ping-mac13
+on: workflow_dispatch
+jobs:
+  ping:
+    runs-on: macos-13
+    steps:
+      - run: echo hello from macos-13
