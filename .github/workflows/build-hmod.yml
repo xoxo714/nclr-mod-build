@@ -1,0 +1,135 @@
+name: Build tradeprobe hmod
+
+# 在 GitHub 网页上点 "Run workflow" 即可。
+# 产出物在本次运行的 Artifacts 里：tradeprobe-hmod
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # 必须是 Apple Silicon macOS：NCLR 自带的 horizon-wasm-std 就是在
+    # aarch64-apple-darwin 上构建的，换主机符号名就对不上。
+    runs-on: macos-14
+    timeout-minutes: 90
+
+    env:
+      # 与 reference/jei.hmod 的 [package.metadata.horizon] sdk 一致
+      SDK_SHA: 69ab572dbd1bf2f2924a424f791014e09d9d0b50
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.99.1 (with rust-src and wasm target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-unknown-unknown
+          components: rust-src
+
+      - name: Fetch Horizon SDK at the pinned commit
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/horizon"
+          curl -sSL "https://gitlab.com/api/v4/projects/horizon-rust%2Fhorizon/repository/archive.tar.gz?sha=${SDK_SHA}" \
+            | tar -xz -C "$RUNNER_TEMP/horizon" --strip-components=1
+          test -d "$RUNNER_TEMP/horizon/crates/horizon-mod-api"
+          echo "SDK ready: $(ls "$RUNNER_TEMP/horizon" | head -5 | tr '\n' ' ')"
+
+      - name: Build cargo-horizon-mod from that SDK
+        run: |
+          set -euo pipefail
+          cargo build --release -p cargo-horizon-mod \
+            --manifest-path "$RUNNER_TEMP/horizon/Cargo.toml"
+
+      - name: Create the probe mod project
+        run: |
+          set -euo pipefail
+          MOD="$RUNNER_TEMP/horizon/mods/tradeprobe"
+          mkdir -p "$MOD/src"
+
+          cat > "$MOD/Cargo.toml" <<'TOML'
+          [package]
+          name = "tradeprobe"
+          version = "0.1.0"
+          edition = "2024"
+          publish = false
+
+          [dependencies]
+          horizon-mod-api = { path = "../../crates/horizon-mod-api" }
+          log = "0.4"
+
+          [package.metadata.horizon]
+          sdk = "69ab572dbd1bf2f2924a424f791014e09d9d0b50"
+
+          [workspace]
+          TOML
+
+          cat > "$MOD/horizon-mod.toml" <<'TOML'
+          id = "tradeprobe"
+          name = "Trade Peek Probe"
+          version = "0.1.0"
+          description = "Phase 1 probe: proves the mod loads, initialises, logs and can show status."
+          authors = ["TradePeek Port"]
+          api = "0.2"
+          side = "both"
+          capabilities = ["registries"]
+          TOML
+
+          cat > "$MOD/src/lib.rs" <<'RUST'
+          //! Trade Peek Probe - Phase 1.
+          //!
+          //! Scope: the mod loads, initialises, writes to the log and shows one line of
+          //! status to a joining player. No villager or trade logic lives here.
+
+          use mod_api::{self, Hooks, PlayerLoggedInEvent, ServerHost, Text};
+
+          const PROBE: &str = "tradeprobe";
+
+          #[derive(Default)]
+          struct Mod;
+
+          #[mod_api::horizon_mod]
+          impl Hooks for Mod {
+              fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+                  log::info!("[{PROBE}] mod loaded: hook dispatch reached player_logged_in");
+
+                  if let Some(player) = host.player(event.player) {
+                      let line = format!("[Trade Peek Probe] loaded OK - Phase 1 alive for {}", event.name);
+                      if player.tell(host, Text::literal(line)).is_ok() {
+                          log::info!("[{PROBE}] status line delivered to {}", event.name);
+                      } else {
+                          log::warn!("[{PROBE}] could not message the player");
+                      }
+                  } else {
+                      log::warn!("[{PROBE}] player handle unavailable");
+                  }
+              }
+          }
+          RUST
+
+          echo "mod project created at $MOD"
+
+      - name: Build the hmod
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/horizon/target/release:$PATH"
+          cd "$RUNNER_TEMP/horizon/mods/tradeprobe"
+          cargo horizon-mod build --wasm
+          ls -l target/horizon-mod/
+
+      - name: Show what was built
+        run: |
+          set -euo pipefail
+          HMOD="$RUNNER_TEMP/horizon/mods/tradeprobe/target/horizon-mod/tradeprobe.hmod"
+          shasum -a 256 "$HMOD"
+          echo "--- horizon-mod.toml as packed ---"
+          unzip -p "$HMOD" horizon-mod.toml
+
+      - name: Upload the hmod
+        uses: actions/upload-artifact@v4
+        with:
+          name: tradeprobe-hmod
+          path: ${{ runner.temp }}/horizon/mods/tradeprobe/target/horizon-mod/tradeprobe.hmod
+          if-no-files-found: error
+          retention-days: 7
