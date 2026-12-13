@@ -10,7 +10,7 @@ jobs:
   build:
     # 必须是 Apple Silicon macOS：NCLR 自带的 horizon-wasm-std 就是在
     # aarch64-apple-darwin 上构建的，换主机符号名就对不上。
-    runs-on: macos-14
+    runs-on: macos-13
     timeout-minutes: 90
 
     env:
